@@ -6,7 +6,7 @@
 # tar -czf plenum-0.1.0.tar.gz --exclude=target --exclude=.git --transform "s,^,plenum-0.1.0/," .
 
 pkgname=plenum
-pkgver=0.1.0
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="TUI speaker-queue for meetings"
 arch=('x86_64' 'aarch64')
