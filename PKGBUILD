@@ -3,7 +3,7 @@
 # This PKGBUILD expects the GitHub release tag to be either "v<pkgver>" or "<pkgver>".
 
 pkgname=plenum
-pkgver=1.1.0
+pkgver=1.1.1
 pkgrel=1
 pkgdesc="TUI speaker-queue for meetings"
 arch=('x86_64' 'aarch64')
