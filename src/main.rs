@@ -7,6 +7,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
 };
+use serde::{Deserialize, Serialize};
 
 fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
@@ -16,19 +17,28 @@ fn main() -> color_eyre::Result<()> {
     result
 }
 
+/// An entry in the queue: either a number (default) or a free-text name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum Entry {
+    Number(u64),
+    Text(String),
+}
+
 /// The main application which holds the state and logic of the application.
 #[derive(Debug)]
 pub struct App {
     /// Is the application running?
     running: bool,
-    /// FIFO queue of speaker numbers
-    queue: VecDeque<u64>,
-    /// Current input buffer (numbers only)
+    /// FIFO queue of entries
+    queue: VecDeque<Entry>,
+    /// Current input buffer
     input: String,
     /// Optional user-facing message (errors/help)
     message: Option<String>,
     /// Path to the state file
     state_file: PathBuf,
+    /// Are we in free-text input mode?
+    text_mode: bool,
 }
 
 impl App {
@@ -42,6 +52,7 @@ impl App {
             input: String::new(),
             message: None,
             state_file,
+            text_mode: false,
         })
     }
 
@@ -65,10 +76,10 @@ impl App {
         Ok(app_dir.join("queue.json"))
     }
 
-    fn load_queue(path: &PathBuf) -> color_eyre::Result<VecDeque<u64>> {
+    fn load_queue(path: &PathBuf) -> color_eyre::Result<VecDeque<Entry>> {
         if path.exists() {
             let s = fs::read_to_string(path)?;
-            let v: Vec<u64> = serde_json::from_str(&s)?;
+            let v: Vec<Entry> = serde_json::from_str(&s)?;
             Ok(VecDeque::from(v))
         } else {
             Ok(VecDeque::new())
@@ -76,7 +87,7 @@ impl App {
     }
 
     fn save_queue(&self) -> color_eyre::Result<()> {
-        let v: Vec<u64> = self.queue.iter().copied().collect();
+        let v: Vec<Entry> = self.queue.iter().cloned().collect();
         let json = serde_json::to_string(&v)?;
         fs::write(&self.state_file, json)?;
         Ok(())
@@ -116,11 +127,15 @@ impl App {
             .queue
             .iter()
             .enumerate()
-            .map(|(i, num)| {
+            .map(|(i, entry)| {
+                let label = match entry {
+                    Entry::Number(n) => n.to_string(),
+                    Entry::Text(t) => t.clone(),
+                };
                 let text = if i == 0 {
-                    format!("▶ {}. {}", i + 1, num)
+                    format!("▶ {}. {}", i + 1, label)
                 } else {
-                    format!("{}. {}", i + 1, num)
+                    format!("{}. {}", i + 1, label)
                 };
                 ListItem::new(text)
             })
@@ -129,40 +144,69 @@ impl App {
         let list = List::new(items).block(Block::default().borders(Borders::ALL).title("Queue"));
         frame.render_widget(list, left[0]);
 
-        // Input box
+        // Input box (title adapts to text mode)
+        let input_title = if self.text_mode {
+            "Add speaker (text mode)"
+        } else {
+            "Add speaker (type number + Enter)"
+        };
+
         let input = Paragraph::new(format!("> {}", self.input))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title("Add speaker (type number + Enter)"),
-            )
+            .block(Block::default().borders(Borders::ALL).title(input_title))
             .wrap(Wrap { trim: true });
         frame.render_widget(input, left[1]);
 
-        // Help line
-        let help = Paragraph::new(
-            "Space: Next    c: Clear    Backspace: edit input    q/Esc/Ctrl-C: Quit",
-        );
+        // Footer/help line: prefer showing a message if present, otherwise context help
+        let footer_text = if let Some(msg) = &self.message {
+            msg.clone()
+        } else if self.text_mode {
+            "Text mode: type name + Enter (Esc to cancel)".to_string()
+        } else {
+            "Space: Next    t: Text input    c: Clear    Backspace: edit input    q/Esc/Ctrl-C: Quit".to_string()
+        };
+        let help = Paragraph::new(footer_text);
         frame.render_widget(help, left[2]);
 
-        // Right side: large current display (ASCII/block art)
-        let current = self
-            .queue
-            .front()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "-".to_string());
+        // Right side: large current display (ASCII/block art for numbers, centered Paragraph for text)
         let right_area = columns[1];
-        // build a big display and try to vertically center it inside the block
-        let big = make_big_display(&current, right_area.height.saturating_sub(2));
-        let current_para = Paragraph::new(big)
-            .block(Block::default().borders(Borders::ALL).title("Current"))
-            .style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .alignment(Alignment::Center);
-        frame.render_widget(current_para, right_area);
+        if let Some(front) = self.queue.front() {
+            match front {
+                Entry::Number(n) => {
+                    let big = make_big_display(&n.to_string(), right_area.height.saturating_sub(2));
+                    let current_para = Paragraph::new(big)
+                        .block(Block::default().borders(Borders::ALL).title("Current"))
+                        .style(
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                        .alignment(Alignment::Center);
+                    frame.render_widget(current_para, right_area);
+                }
+                Entry::Text(t) => {
+                    let current_para = Paragraph::new(t.clone())
+                        .block(Block::default().borders(Borders::ALL).title("Current"))
+                        .style(
+                            Style::default()
+                                .fg(Color::Magenta)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                        .alignment(Alignment::Center);
+                    frame.render_widget(current_para, right_area);
+                }
+            }
+        } else {
+            let big = make_big_display("-", right_area.height.saturating_sub(2));
+            let current_para = Paragraph::new(big)
+                .block(Block::default().borders(Borders::ALL).title("Current"))
+                .style(
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center);
+            frame.render_widget(current_para, right_area);
+        }
     }
 
     /// Reads the crossterm events and updates the state of [`App`].
@@ -187,10 +231,52 @@ impl App {
             return;
         }
 
+        // If we're in free-text mode, accept any chars (including spaces) until Enter or Esc
+        if self.text_mode {
+            match key.code {
+                KeyCode::Char(c) => {
+                    self.input.push(c);
+                }
+                KeyCode::Backspace => {
+                    self.input.pop();
+                }
+                KeyCode::Enter => {
+                    if !self.input.trim().is_empty() {
+                        let txt = self.input.trim().to_string();
+                        self.queue.push_back(Entry::Text(txt));
+                        self.input.clear();
+                        self.text_mode = false;
+                        if let Err(e) = self.save_queue() {
+                            self.message = Some(format!("Failed to save queue: {}", e));
+                        }
+                    } else {
+                        self.message = Some("Empty name, not added".to_string());
+                        self.input.clear();
+                        self.text_mode = false;
+                    }
+                }
+                KeyCode::Esc => {
+                    // cancel text mode
+                    self.input.clear();
+                    self.text_mode = false;
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // Normal (numeric) mode
         match key.code {
             KeyCode::Char(c) => match c {
                 ' ' => self.advance(),
                 'c' | 'C' => self.clear_queue(),
+                't' | 'T' => {
+                    self.text_mode = true;
+                    self.input.clear();
+                    // Don't stash the text-mode hint in `message` — the renderer shows a text-mode hint
+                    // while `text_mode` is true. This ensures the footer will revert when text mode ends.
+                    self.message = None;
+                }
                 'q' | 'Q' => self.quit(),
                 d if d.is_ascii_digit() => self.input.push(d),
                 _ => {}
@@ -202,7 +288,7 @@ impl App {
                 if !self.input.trim().is_empty() {
                     match self.input.trim().parse::<u64>() {
                         Ok(n) => {
-                            self.queue.push_back(n);
+                            self.queue.push_back(Entry::Number(n));
                             self.input.clear();
                             if let Err(e) = self.save_queue() {
                                 self.message = Some(format!("Failed to save queue: {}", e));
