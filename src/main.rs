@@ -1,4 +1,9 @@
-use std::{collections::VecDeque, env, fs, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -31,14 +36,28 @@ pub struct App {
     running: bool,
     /// FIFO queue of entries
     queue: VecDeque<Entry>,
-    /// Current input buffer
+    /// Current input buffer (for adding speakers)
     input: String,
     /// Optional user-facing message (errors/help)
     message: Option<String>,
+    /// When the message expires (transient messages). None => no expiry
+    message_expires: Option<Instant>,
     /// Path to the state file
     state_file: PathBuf,
     /// Are we in free-text input mode?
     text_mode: bool,
+
+    // Timer state
+    /// Configured speaker time (None = disabled)
+    timer_config: Option<Duration>,
+    /// Are we in timer-setting mode?
+    timer_setting: bool,
+    /// Buffer used while setting the timer (e.g. "05:00")
+    timer_input: String,
+    /// When the current speaker's timer started
+    timer_start: Option<Instant>,
+    /// Base instant used for blinking calculations
+    blink_base: Instant,
 }
 
 impl App {
@@ -51,9 +70,27 @@ impl App {
             queue,
             input: String::new(),
             message: None,
+            message_expires: None,
             state_file,
             text_mode: false,
+            timer_config: None,
+            timer_setting: false,
+            timer_input: String::new(),
+            timer_start: None,
+            blink_base: Instant::now(),
         })
+    }
+
+    /// Helper to set a transient message with a default TTL (5s)
+    fn set_message(&mut self, msg: impl Into<String>) {
+        self.message = Some(msg.into());
+        self.message_expires = Some(Instant::now() + Duration::from_secs(5));
+    }
+
+    /// Clear the current message immediately
+    fn clear_message(&mut self) {
+        self.message = None;
+        self.message_expires = None;
     }
 
     /// Determine the state file location using $XDG_STATE_HOME or fallback to $HOME/.local/state
@@ -105,6 +142,13 @@ impl App {
 
     /// Renders the user interface.
     fn render(&mut self, frame: &mut Frame) {
+        // expire transient messages when appropriate
+        if let Some(exp) = self.message_expires {
+            if Instant::now() >= exp {
+                self.clear_message();
+            }
+        }
+
         let area = frame.area();
 
         let columns = Layout::default()
@@ -161,18 +205,28 @@ impl App {
             msg.clone()
         } else if self.text_mode {
             "Text mode: type name + Enter (Esc to cancel)".to_string()
+        } else if self.timer_setting {
+            "Timer set mode: type MM:SS (or 'none') + Enter, Esc to cancel".to_string()
         } else {
-            "Space: Next    t: Text input    c: Clear    Backspace: edit input    q/Esc/Ctrl-C: Quit".to_string()
+            "Space: Next    t: Text input    s: Set timer    c: Clear    Backspace: edit input    q/Esc/Ctrl-C: Quit".to_string()
         };
         let help = Paragraph::new(footer_text);
         frame.render_widget(help, left[2]);
 
-        // Right side: large current display (ASCII/block art for numbers, centered Paragraph for text)
-        let right_area = columns[1];
+        // Right side: split into large current display (top) and timer (bottom)
+        let right = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(7), Constraint::Length(3)])
+            .split(columns[1]);
+
+        let right_top = right[0];
+        let right_bottom = right[1];
+
+        // Current display
         if let Some(front) = self.queue.front() {
             match front {
                 Entry::Number(n) => {
-                    let big = make_big_display(&n.to_string(), right_area.height.saturating_sub(2));
+                    let big = make_big_display(&n.to_string(), right_top.height.saturating_sub(2));
                     let current_para = Paragraph::new(big)
                         .block(Block::default().borders(Borders::ALL).title("Current"))
                         .style(
@@ -181,7 +235,7 @@ impl App {
                                 .add_modifier(Modifier::BOLD),
                         )
                         .alignment(Alignment::Center);
-                    frame.render_widget(current_para, right_area);
+                    frame.render_widget(current_para, right_top);
                 }
                 Entry::Text(t) => {
                     let current_para = Paragraph::new(t.clone())
@@ -192,11 +246,11 @@ impl App {
                                 .add_modifier(Modifier::BOLD),
                         )
                         .alignment(Alignment::Center);
-                    frame.render_widget(current_para, right_area);
+                    frame.render_widget(current_para, right_top);
                 }
             }
         } else {
-            let big = make_big_display("-", right_area.height.saturating_sub(2));
+            let big = make_big_display("-", right_top.height.saturating_sub(2));
             let current_para = Paragraph::new(big)
                 .block(Block::default().borders(Borders::ALL).title("Current"))
                 .style(
@@ -205,18 +259,71 @@ impl App {
                         .add_modifier(Modifier::BOLD),
                 )
                 .alignment(Alignment::Center);
-            frame.render_widget(current_para, right_area);
+            frame.render_widget(current_para, right_top);
         }
+
+        // Timer display in bottom-right area
+        let timer_text;
+        let mut timer_style = Style::default().fg(Color::White);
+
+        if self.timer_setting {
+            // show the edit buffer
+            timer_text = format!("Set: {}", self.timer_input);
+            timer_style = Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD);
+        } else if self.timer_config.is_none() {
+            timer_text = "Timer: Off".to_string();
+            timer_style = Style::default().fg(Color::Gray);
+        } else {
+            // have a configured time
+            let config = self.timer_config.unwrap();
+            if let Some(start) = self.timer_start {
+                let elapsed = Instant::now().saturating_duration_since(start);
+                if elapsed >= config {
+                    // expired — blink red
+                    timer_text = format!("{}", format_duration(Duration::from_secs(0)));
+                    let blink_on =
+                        (Instant::now().duration_since(self.blink_base).as_millis() / 500) % 2 == 0;
+                    if blink_on {
+                        timer_style = Style::default().fg(Color::Red).add_modifier(Modifier::BOLD);
+                    } else {
+                        timer_style = Style::default().fg(Color::White);
+                    }
+                } else {
+                    let remaining = config - elapsed;
+                    timer_text = format!("{}", format_duration(remaining));
+                    // regular color
+                    timer_style = Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD);
+                }
+            } else {
+                // configured but not started yet
+                timer_text = format!("Set: {}", format_duration(config));
+                timer_style = Style::default().fg(Color::White);
+            }
+        }
+
+        let timer_para = Paragraph::new(timer_text)
+            .block(Block::default().borders(Borders::ALL).title("Timer"))
+            .style(timer_style)
+            .alignment(Alignment::Center);
+        frame.render_widget(timer_para, right_bottom);
     }
 
     /// Reads the crossterm events and updates the state of [`App`].
     fn handle_crossterm_events(&mut self) -> color_eyre::Result<()> {
-        match event::read()? {
-            // it's important to check KeyEventKind::Press to avoid handling key release events
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key_event(key),
-            Event::Mouse(_) => {}
-            Event::Resize(_, _) => {}
-            _ => {}
+        // poll so UI can update (for blinking timer) even when there are no key events
+        let timeout = Duration::from_millis(200);
+        if event::poll(timeout)? {
+            match event::read()? {
+                // it's important to check KeyEventKind::Press to avoid handling key release events
+                Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key_event(key),
+                Event::Mouse(_) => {}
+                Event::Resize(_, _) => {}
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -231,6 +338,52 @@ impl App {
             return;
         }
 
+        // Timer-setting mode takes precedence
+        if self.timer_setting {
+            match key.code {
+                KeyCode::Char(c) => {
+                    self.timer_input.push(c);
+                }
+                KeyCode::Backspace => {
+                    self.timer_input.pop();
+                }
+                KeyCode::Enter => {
+                    let raw = self.timer_input.trim();
+                    if raw.is_empty()
+                        || raw.eq_ignore_ascii_case("none")
+                        || raw.eq_ignore_ascii_case("off")
+                        || raw == "-"
+                        || raw == "0"
+                    {
+                        self.timer_config = None;
+                        self.timer_start = None;
+                        self.set_message("Timer disabled");
+                    } else if let Some(dur) = parse_time_input(raw) {
+                        self.timer_config = Some(dur);
+                        // if there is a current speaker, start timing immediately
+                        if self.queue.front().is_some() {
+                            self.timer_start = Some(Instant::now());
+                        } else {
+                            self.timer_start = None;
+                        }
+                        self.set_message(format!("Timer set to {}", format_duration(dur)));
+                    } else {
+                        self.set_message(format!("Invalid timer: {}", raw));
+                    }
+                    self.timer_setting = false;
+                    self.timer_input.clear();
+                }
+                KeyCode::Esc => {
+                    self.timer_setting = false;
+                    self.timer_input.clear();
+                    // ensure footer reverts to normal hints
+                    self.clear_message();
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // If we're in free-text mode, accept any chars (including spaces) until Enter or Esc
         if self.text_mode {
             match key.code {
@@ -242,15 +395,21 @@ impl App {
                 }
                 KeyCode::Enter => {
                     if !self.input.trim().is_empty() {
+                        let was_empty = self.queue.is_empty();
                         let txt = self.input.trim().to_string();
                         self.queue.push_back(Entry::Text(txt));
                         self.input.clear();
                         self.text_mode = false;
                         if let Err(e) = self.save_queue() {
-                            self.message = Some(format!("Failed to save queue: {}", e));
+                            self.set_message(format!("Failed to save queue: {}", e));
+                        } else if was_empty {
+                            // start timer for first item if configured
+                            if self.timer_config.is_some() {
+                                self.timer_start = Some(Instant::now());
+                            }
                         }
                     } else {
-                        self.message = Some("Empty name, not added".to_string());
+                        self.set_message("Empty name, not added");
                         self.input.clear();
                         self.text_mode = false;
                     }
@@ -259,6 +418,7 @@ impl App {
                     // cancel text mode
                     self.input.clear();
                     self.text_mode = false;
+                    self.clear_message();
                 }
                 _ => {}
             }
@@ -268,14 +428,25 @@ impl App {
         // Normal (numeric) mode
         match key.code {
             KeyCode::Char(c) => match c {
-                ' ' => self.advance(),
+                ' ' => {
+                    self.advance();
+                }
                 'c' | 'C' => self.clear_queue(),
                 't' | 'T' => {
                     self.text_mode = true;
                     self.input.clear();
-                    // Don't stash the text-mode hint in `message` — the renderer shows a text-mode hint
-                    // while `text_mode` is true. This ensures the footer will revert when text mode ends.
-                    self.message = None;
+                    // ensure footer shows text-mode hint
+                    self.clear_message();
+                }
+                's' | 'S' => {
+                    self.timer_setting = true;
+                    // prefill with current config when present
+                    if let Some(cfg) = self.timer_config {
+                        self.timer_input = format_duration(cfg);
+                    } else {
+                        self.timer_input.clear();
+                    }
+                    self.clear_message();
                 }
                 'q' | 'Q' => self.quit(),
                 d if d.is_ascii_digit() => self.input.push(d),
@@ -288,14 +459,19 @@ impl App {
                 if !self.input.trim().is_empty() {
                     match self.input.trim().parse::<u64>() {
                         Ok(n) => {
+                            let was_empty = self.queue.is_empty();
                             self.queue.push_back(Entry::Number(n));
                             self.input.clear();
                             if let Err(e) = self.save_queue() {
-                                self.message = Some(format!("Failed to save queue: {}", e));
+                                self.set_message(format!("Failed to save queue: {}", e));
+                            } else if was_empty {
+                                if self.timer_config.is_some() {
+                                    self.timer_start = Some(Instant::now());
+                                }
                             }
                         }
                         Err(_) => {
-                            self.message = Some(format!("Invalid number: {}", self.input));
+                            self.set_message(format!("Invalid number: {}", self.input));
                             self.input.clear();
                         }
                     }
@@ -308,18 +484,27 @@ impl App {
 
     fn advance(&mut self) {
         if self.queue.pop_front().is_some() {
+            // reset timer for the new current speaker if any
+            if self.timer_config.is_some() && self.queue.front().is_some() {
+                self.timer_start = Some(Instant::now());
+            } else {
+                self.timer_start = None;
+            }
+
             if let Err(e) = self.save_queue() {
-                self.message = Some(format!("Failed to save queue: {}", e));
+                self.set_message(format!("Failed to save queue: {}", e));
             }
         } else {
-            self.message = Some("Queue is empty".to_string());
+            self.set_message("Queue is empty");
+            self.timer_start = None;
         }
     }
 
     fn clear_queue(&mut self) {
         self.queue.clear();
+        self.timer_start = None;
         if let Err(e) = self.save_queue() {
-            self.message = Some(format!("Failed to save queue: {}", e));
+            self.set_message(format!("Failed to save queue: {}", e));
         }
     }
 
@@ -472,4 +657,34 @@ fn make_big_display(s: &str, available_height: u16) -> String {
     }
     out.push_str(&lines.join("\n"));
     out
+}
+
+/// Parse timer input like "MM:SS" or "SS" into a Duration.
+fn parse_time_input(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(idx) = s.find(':') {
+        let (m_str, rest) = s.split_at(idx);
+        let s_str = &rest[1..];
+        if let (Ok(m), Ok(sv)) = (m_str.parse::<u64>(), s_str.parse::<u64>()) {
+            if sv < 60 {
+                return Some(Duration::from_secs(m * 60 + sv));
+            }
+        }
+        return None;
+    }
+    // no colon: treat as seconds
+    if let Ok(sec) = s.parse::<u64>() {
+        return Some(Duration::from_secs(sec));
+    }
+    None
+}
+
+fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    let mm = secs / 60;
+    let ss = secs % 60;
+    format!("{:02}:{:02}", mm, ss)
 }

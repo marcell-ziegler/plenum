@@ -1,6 +1,6 @@
 [package]
 name = "plenum"
-version = "0.1.0"
+version = "1.0.0"
 description = "Talarlista för AUs plenum"
 authors = ["Marcell Ziegler <marcell.ziegler.22@gmail.com>"]
 license = "MIT"
