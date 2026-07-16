@@ -1,0 +1,29 @@
+[project]
+name = "plenum"
+version = "1.1.1"
+description = "TUI speaker-queue for meetings (Talarlista för AUs plenum)"
+authors = [{ name = "Marcell Ziegler", email = "marcell.ziegler.22@gmail.com" }]
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["textual>=0.80"]
+
+[project.urls]
+Homepage = "https://github.com/marcell-ziegler/plenum"
+
+[project.scripts]
+plenum = "plenum.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plenum"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

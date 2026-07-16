@@ -5,9 +5,9 @@
 
 version: 2
 updates:
-  # Maintain dependencies for Cargo
-  - package-ecosystem: "cargo"
-    directory: "/" # Location of package manifests
+  # Maintain Python dependencies (uv / pyproject.toml)
+  - package-ecosystem: "uv"
+    directory: "/"
     schedule:
       interval: "weekly"
   # Maintain dependencies for GitHub Actions
