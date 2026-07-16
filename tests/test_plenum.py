@@ -3,7 +3,7 @@ import json
 import pytest
 
 from plenum.app import PlenumApp
-from plenum.display import format_duration, make_big_display, parse_time_input
+from plenum.display import format_duration, parse_time_input
 from plenum.storage import Number, Text, load_queue, save_queue
 
 
@@ -29,15 +29,6 @@ def test_format_duration():
     assert format_duration(0) == "00:00"
     assert format_duration(9) == "00:09"
     assert format_duration(300) == "05:00"
-
-
-def test_make_big_display():
-    block = make_big_display("42")
-    assert len(block.split("\n")) == 7
-    # non-digits render as a dash (only the middle row is filled)
-    dash_rows = make_big_display("-").split("\n")
-    assert dash_rows[3] == "█████"
-    assert dash_rows[0].strip() == ""
 
 
 # -- persistence -------------------------------------------------------------
@@ -69,6 +60,31 @@ async def test_add_advance_clear():
 
         await pilot.press("c")  # clear all
         assert list(app.queue) == []
+
+
+async def test_current_display_switches_between_digits_and_label():
+    from textual.widgets import Digits, Static
+
+    app = PlenumApp()
+    async with app.run_test() as pilot:
+        digits = app.query_one("#current-digits", Digits)
+        label = app.query_one("#current-text", Static)
+
+        # empty queue -> Digits shows a dash
+        assert digits.display and not label.display
+        assert digits.value == "-"
+
+        # a number -> Digits
+        await pilot.press("4", "2", "enter")
+        assert digits.display and not label.display
+        assert digits.value == "42"
+
+        # advance to a named speaker -> label
+        await pilot.press("t")
+        await pilot.press("A", "n", "n", "a", "enter")
+        await pilot.press("space")  # pop 42, "Anna" becomes current
+        assert label.display and not digits.display
+        assert "Anna" in str(label.render())
 
 
 async def test_text_mode_accepts_spaces():

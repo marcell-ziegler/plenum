@@ -8,10 +8,10 @@ from typing import Optional
 
 from rich.text import Text as RichText
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Static
+from textual.containers import Container, Horizontal, Vertical
+from textual.widgets import Digits, Static
 
-from .display import format_duration, make_big_display, parse_time_input
+from .display import format_duration, parse_time_input
 from .storage import Entry, Number, Text, load_queue, save_queue, state_file
 
 MESSAGE_TTL = 5.0  # seconds a transient message stays on screen
@@ -27,30 +27,38 @@ class PlenumApp(App[None]):
     """A FIFO speaker-queue with an optional per-speaker countdown timer."""
 
     CSS = """
-    #main { height: 1fr; }
+    Screen { background: transparent; }
 
-    #left { width: 70%; }
-    #right { width: 30%; }
+    #main { height: 1fr; background: transparent; }
+
+    #left { width: 70%; background: transparent; }
+    #right { width: 30%; background: transparent; }
 
     #queue {
         height: 1fr;
         border: solid $foreground;
+        background: transparent;
     }
     #input {
         height: 3;
         border: solid $foreground;
+        background: transparent;
     }
-    #help { height: 1; }
+    #help { height: 1; background: transparent; }
 
     #current {
         height: 1fr;
         border: solid $foreground;
-        content-align: center middle;
-        text-align: center;
+        background: transparent;
+        align: center middle;
     }
+    #current-digits { width: auto; color: yellow; }
+    #current-text { width: auto; color: magenta; text-style: bold; }
+
     #timer {
         height: 3;
         border: solid $foreground;
+        background: transparent;
         content-align: center middle;
         text-align: center;
     }
@@ -82,7 +90,9 @@ class PlenumApp(App[None]):
                 yield Static(id="input")
                 yield Static(id="help")
             with Vertical(id="right"):
-                yield Static(id="current")
+                with Container(id="current"):
+                    yield Digits("-", id="current-digits")
+                    yield Static("", id="current-text")
                 yield Static(id="timer")
 
     def on_mount(self) -> None:
@@ -283,19 +293,17 @@ class PlenumApp(App[None]):
         self.query_one("#help", Static).update(text)
 
     def _render_current(self) -> None:
-        widget = self.query_one("#current", Static)
-        if self.queue:
-            front = self.queue[0]
-            if isinstance(front, Number):
-                content = make_big_display(str(front.value))
-                style = "bold yellow"
-            else:
-                content = front.value
-                style = "bold magenta"
+        digits = self.query_one("#current-digits", Digits)
+        label = self.query_one("#current-text", Static)
+        front = self.queue[0] if self.queue else None
+        if isinstance(front, Text):
+            label.update(front.value)
+            label.display = True
+            digits.display = False
         else:
-            content = make_big_display("-")
-            style = "bold yellow"
-        widget.update(RichText(content, style=style, justify="center"))
+            digits.update(str(front.value) if front is not None else "-")
+            digits.display = True
+            label.display = False
 
     def _render_timer(self) -> None:
         widget = self.query_one("#timer", Static)

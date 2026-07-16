@@ -1,41 +1,10 @@
-"""Big block-digit rendering and timer parsing/formatting helpers."""
+"""Timer parsing/formatting helpers."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-__all__ = ["make_big_display", "parse_time_input", "format_duration"]
-
-# Big digit glyphs, 7 rows each, indexed 0-9.
-_BIG_DIGITS: list[list[str]] = [
-    [" ███ ", "█   █", "█   █", "█   █", "█   █", "█   █", " ███ "],  # 0
-    ["  █  ", " ██  ", "  █  ", "  █  ", "  █  ", "  █  ", " ███ "],  # 1
-    [" ███ ", "█   █", "    █", "   █ ", "  █  ", " █   ", "█████"],  # 2
-    [" ███ ", "█   █", "    █", "  ██ ", "    █", "█   █", " ███ "],  # 3
-    ["   █ ", "  ██ ", " █ █ ", "█  █ ", "█████", "   █ ", "   █ "],  # 4
-    ["█████", "█    ", "█    ", "████ ", "    █", "█   █", " ███ "],  # 5
-    [" ███ ", "█   █", "█    ", "████ ", "█   █", "█   █", " ███ "],  # 6
-    ["█████", "    █", "   █ ", "  █  ", " █   ", " █   ", " █   "],  # 7
-    [" ███ ", "█   █", "█   █", " ███ ", "█   █", "█   █", " ███ "],  # 8
-    [" ███ ", "█   █", "█   █", " ████", "    █", "█   █", " ███ "],  # 9
-]
-
-_DASH: list[str] = ["     ", "     ", "     ", "█████", "     ", "     ", "     "]
-
-_ROWS = 7
-
-
-def make_big_display(text: str) -> str:
-    """Render ``text`` (digits and dashes) as a 7-row block of glyphs.
-
-    Any character that is not a digit is rendered as a dash, matching the
-    original behaviour. Vertical centering is left to the surrounding widget.
-    """
-    glyphs = [_BIG_DIGITS[int(c)] if c.isdigit() else _DASH for c in text]
-    lines = []
-    for row in range(_ROWS):
-        lines.append(" ".join(glyph[row] for glyph in glyphs))
-    return "\n".join(lines)
+__all__ = ["parse_time_input", "format_duration"]
 
 
 def parse_time_input(raw: str) -> Optional[int]:
